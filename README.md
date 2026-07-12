@@ -206,9 +206,73 @@ test.
 
 ## ESP32 fuel station
 
-Flash with `MQTT_HOST` = this PC's LAN IP, `MQTT_USER`/`MQTT_PASSWORD_F` = the `station`
-user. It reads the GLTV7B over BLE and publishes `irn/fuel/<sensor_id>` — carried to the
-VPS by the same bridge. See `infra/firmware/ble-station/` in the `indusia-ai-logistics` repo.
+The ESP32 reads the GLTV7B over BLE and talks to this PC's **local** mosquitto broker
+over the LAN. It is an ordinary MQTT client (no TLS on the LAN hop — TLS is only the
+office→VPS bridge). See `infra/firmware/ble-station/` in the `indusia-ai-logistics` repo.
+
+### Connection settings (flash these)
+
+| Setting | Value |
+|---|---|
+| `MQTT_HOST` | This PC's **static LAN IP** (`OFFICE_LAN_IP` in `.env`, e.g. `192.168.1.10`) |
+| `MQTT_PORT` | `1883` (plain MQTT/TCP) |
+| TLS | **off** — LAN hop is plaintext; the bridge adds TLS to the VPS |
+| `MQTT_USER` | `station` |
+| `MQTT_PASSWORD_F` | the **`station` password** from §2.2 (broker rejects anonymous — `allow_anonymous false`) |
+| `clientId` | unique per device (e.g. `station-<sensor_id>`); duplicate IDs kick each other off |
+
+### Writing data (publish) — this is the normal path
+
+The `station` user may publish under **`irn/fuel/#`** and **`irn/station/#`** only
+(scoped by `mosquitto/acl`). Anything it publishes under `irn/#` is forwarded to the VPS
+by the bridge, disk-buffered when the WAN is down.
+
+- **Fuel reading** → topic `irn/fuel/<sensor_id>`, QoS 1, JSON body. Example (fields are
+  illustrative — the canonical schema lives in the firmware + backend `FuelReading`):
+
+  ```json
+  {"sensor_id":"GLTV7B-01","level_pct":42.5,"liters":120.3,"voltage":3.71,"read_at":"2026-07-12T04:30:00.000Z"}
+  ```
+
+- **Heartbeat / status** (optional) → `irn/station/<sensor_id>/status`.
+
+Use **QoS 1** so a read survives a flaky Wi-Fi moment (the broker ACKs with PUBACK once
+it has taken ownership; it then store-and-forwards to the VPS).
+
+Minimal Arduino (PubSubClient) shape:
+
+```cpp
+client.setServer(MQTT_HOST, 1883);
+client.connect("station-GLTV7B-01", "station", MQTT_PASSWORD_F);   // auth required
+// publish a reading:
+client.publish("irn/fuel/GLTV7B-01", payloadJson, false);          // QoS 0 API; use a QoS1 lib call if available
+```
+
+### Reading data (subscribe) — needs an ACL grant first
+
+By default the `station` user is **publish-only** — it has no `topic read` rule, so any
+`SUBSCRIBE` is silently denied (you'll see `Denied SUBSCRIBE` only with `log_type debug`).
+That's intentional: the fuel station normally just pushes data up.
+
+If you want a **downlink** (e.g. calibration, OTA trigger, config from the backend),
+add a scoped read rule to `mosquitto/acl` and restart mosquitto:
+
+```
+user station
+topic write irn/fuel/#
+topic write irn/station/#
+topic read  irn/station/+/cmd          # <-- add this line to allow downlink commands
+```
+
+Then the device subscribes to its own command topic:
+
+```cpp
+client.subscribe("irn/station/GLTV7B-01/cmd", 1);   // now permitted by the ACL
+```
+
+Keep the read scope tight (`irn/station/<id>/cmd`), never a broad `irn/#`, so one
+station can't read another's traffic. Restart after editing the ACL:
+`docker compose restart mosquitto`.
 
 ---
 
