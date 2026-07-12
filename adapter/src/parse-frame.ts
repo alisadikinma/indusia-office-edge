@@ -1,28 +1,45 @@
 /**
  * Reader-adapter frame utilities (IND-44 edge buffering).
  * toGatePayload builds the MQTT envelope matching the gate contract:
- * irn/gate/<gate_id> {gate_id, epc, rssi?, read_at} — see apps/api/src/gate/gate-mqtt.service.ts.
+ * irn/gate/<gate_id> {gate_id, epc, epc_hex, rssi?, read_at} — see
+ * apps/api/src/gate/gate-mqtt.service.ts.
+ *
+ * The reader emits the tag id as HEX, but master-data (vehicle_rfid_tag /
+ * rfid_tag_map `rfid_tag`) registers tags in DECIMAL. So the published `epc`
+ * is the decimal value (what the backend matches on); `epc_hex` keeps the raw
+ * hex for traceability/debugging.
  *
  * parseLine decodes one line of the UHF reader's plain-text TCP output into
- * {epc, rssi}.
+ * {epc, rssi} where epc is the raw hex.
  */
 
 export interface ParsedRead {
-  epc: string;
+  epc: string; // raw hex from the reader
   rssi?: number;
 }
 
 export interface GatePayload {
   gate_id: string;
-  epc: string;
+  epc: string; // DECIMAL — matches master-data rfid_tag
+  epc_hex: string; // raw hex from the reader (traceability)
   rssi?: number;
   read_at: string;
+}
+
+// Whole-value hex → decimal. BigInt handles a full 96-bit UHF EPC (24 hex
+// chars) without precision loss.
+// ponytail: assumes the master-data decimal = the WHOLE tag hex value. If the
+// registry uses a segment (e.g. last 4 bytes) or byte-reversed order, adjust
+// here — verifiable against one real tag + its printed decimal.
+export function hexToDecimal(hex: string): string {
+  return BigInt('0x' + hex).toString();
 }
 
 export function toGatePayload(read: ParsedRead, gateId: string): GatePayload {
   return {
     gate_id: gateId,
-    epc: read.epc,
+    epc: hexToDecimal(read.epc),
+    epc_hex: read.epc,
     rssi: read.rssi,
     read_at: new Date().toISOString(),
   };
