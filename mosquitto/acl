@@ -1,0 +1,10 @@
+# Device users scoped to their topic namespace (office-edge local broker).
+# The VPS bridge (connection irn-vps) is the broker's own process, not a client —
+# it needs no ACL entry here.
+
+user gate
+topic write irn/gate/#
+
+user station
+topic write irn/fuel/#
+topic write irn/station/#

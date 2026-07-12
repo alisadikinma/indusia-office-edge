@@ -1,7 +1,7 @@
-# IRN office-edge stack (IND-44) — local mosquitto + bridge + reader-adapter.
+# office-edge stack (Indusia IoT edge) — local mosquitto + bridge + reader-adapter.
 # Provisioned once on the office PC; containers persist with restart: unless-stopped.
 # See README.md for the technician runbook.
-name: irn-office-edge
+name: indusia-office-edge
 
 services:
   mosquitto:
@@ -12,6 +12,7 @@ services:
     volumes:
       - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - ./mosquitto/passwd:/mosquitto/config/passwd:ro
+      - ./mosquitto/acl:/mosquitto/config/acl:ro
       - ./certs:/mosquitto/certs:ro
       - mosquitto-data:/mosquitto/data
     networks: [office-lan]

@@ -1,41 +1,56 @@
-# IRN Office-Edge Stack — Technician Runbook (IND-44)
+# Office-Edge MQTT Stack — Technician Runbook
 
 Store-and-forward MQTT bridge for yard telemetry (RFID gate reads + ESP32 fuel
 station). Devices publish to the **office PC** local broker over LAN; the broker
-disk-queues and bridges to the VPS over TLS 8883. When the Batam internet link
+disk-queues and bridges to the VPS over TLS 8883. When the site internet link
 drops, readings buffer on disk and drain in order when the link returns.
+
+> Indusia IoT edge stack. Deployed per-site (first deployment: IRN Cargo, Batam).
+> The backend that consumes this telemetry lives in the `indusia-ai-logistics`
+> repo — cross-repo references below point there.
 
 ```
 Yard gate (POS Satpam): RFID reader + ESP32 fuel station
         │  locoM2 airMAX PtP (dedicated LAN-side link)
         ▼
-IRN Office PC (this stack): mosquitto + reader-adapter
-        │  internet (Batam, flaky) ← the weak link
+Office PC (this stack): mosquitto + reader-adapter
+        │  internet (site link, flaky) ← the weak link
         ▼
-VPS: mosquitto 8883 TLS → NestJS backend
+VPS: mosquitto 8883 TLS → NestJS backend → Postgres
 ```
+
+## Data contract (fixed — do not change topic/payload)
+
+- **RFID gate:** reader emits plain-text lines over TCP → `reader-adapter` parses →
+  publishes `irn/gate/<gate_id>` QoS1, payload `{gate_id, epc, rssi?, read_at}`.
+- **Fuel:** ESP32 station publishes `irn/fuel/<sensor_id>` directly (no adapter).
+- **Bridge:** `topic irn/# out 1` — everything under `irn/#` forwards to the VPS.
+- Backend consumer: `apps/api/src/gate/gate-mqtt.service.ts` (in `indusia-ai-logistics`)
+  subscribes `irn/gate/+`, `irn/fuel/+` → writes `GateEvent` / `FuelReading`.
 
 ## Prerequisites (confirm before starting)
 
 1. **Office PC** — always-on, static LAN IP (e.g. `192.168.1.10`), Docker +
    Docker Compose installed.
-2. **VPS bridge endpoint** — TLS 8883 listener + `bridge-office` user already
-   set up on the VPS mosquitto. See `infra/mosquitto/README-tls.md` for cert
-   generation + user creation.
-3. **Office IP is static?** — confirm with ISP. If dynamic, the VPS firewall
-   allowlist on 8883 must be dropped (rely on TLS + strong password) or a
-   WireGuard tunnel used. This is a deploy-time decision.
-4. **Reader protocol doc** — the UHF reader's TCP frame spec (from the seller)
-   is needed before the reader-adapter can parse frames. Until then, the adapter
-   logs raw bytes but does not publish gate reads. See "Blocked" below.
+2. **VPS bridge endpoint** — TLS 8883 listener + `bridge-office` user already set
+   up on the VPS mosquitto. See `infra/mosquitto/README-tls.md` (in the
+   `indusia-ai-logistics` repo) for cert generation + user creation.
+3. **Office IP is static?** — confirm with ISP. If dynamic, drop the VPS firewall
+   allowlist on 8883 (rely on TLS + strong password) or use a WireGuard tunnel.
+   Deploy-time decision.
+4. **RFID reader in text mode** — set the UHF reader to emit tag reads as **plain
+   text over its TCP socket** (one read per line; EPC hex, optionally `EPC,RSSI`).
+   The adapter parses text lines; if your reader's line format differs, confirm it
+   against `docker compose logs reader-adapter` and tune `adapter/src/parse-frame.ts`
+   `parseLine()` + its test.
 
 ## Provisioning (one-time setup)
 
 ### 1. Clone the repo on the office PC
 
 ```bash
-git clone <repo-url> irn-edge
-cd irn-edge/infra/office-edge
+git clone https://github.com/alisadikinma/indusia-office-edge.git
+cd indusia-office-edge
 ```
 
 > After provisioning, the repo can be deleted — the Docker containers persist
@@ -59,10 +74,14 @@ docker run --rm -v "$(pwd)":/mosquitto/config eclipse-mosquitto:2 \
 cd ..
 ```
 
+The two users are already scoped by `mosquitto/acl`: `gate` may write only
+`irn/gate/#`, `station` only `irn/fuel/#` + `irn/station/#`.
+
 ### 3. Copy the VPS CA cert
 
 The bridge needs the VPS CA certificate to verify the TLS connection. Copy it
-from the VPS (where it was generated per `infra/mosquitto/README-tls.md`):
+from the VPS (where it was generated per `infra/mosquitto/README-tls.md` in the
+`indusia-ai-logistics` repo):
 
 ```bash
 scp <vps-user>@<vps-host>:/path/to/infra/mosquitto/certs/ca.crt certs/ca.crt
@@ -78,8 +97,7 @@ sed -i 's/<VPS_HOST>/api-irn.indusia.ai/g' mosquitto/mosquitto.conf
 sed -i 's/<BRIDGE_PASSWORD>/the-real-bridge-password/g' mosquitto/mosquitto.conf
 ```
 
-The bridge password is the one set for the `bridge-office` user on the VPS
-(`infra/mosquitto/README-tls.md` §5).
+The bridge password is the one set for the `bridge-office` user on the VPS.
 
 ### 5. Fill in .env
 
@@ -99,13 +117,8 @@ cp .env.example .env
 
 ```bash
 docker compose up -d
-```
-
-Verify both containers are running:
-
-```bash
 docker compose ps
-# Expected: mosquitto (healthy), reader-adapter (running)
+# Expected: mosquitto (running), reader-adapter (running)
 ```
 
 Check the bridge is connected to the VPS:
@@ -116,8 +129,6 @@ docker compose logs mosquitto | grep "bridge"
 ```
 
 ### 7. Test tag → VPS (online)
-
-From the office PC, publish a test message and confirm it reaches the VPS:
 
 ```bash
 # On the office PC — publish to the local broker:
@@ -142,7 +153,7 @@ for i in 1 2 3 4 5; do
     -t irn/gate/test -m "{\"gate_id\":\"test\",\"epc\":\"E280TEST$i\",\"read_at\":\"2026-07-11T08:0${i}:00Z\"}"
 done
 
-# Verify they're queued (not lost):
+# Verify the bridge is down (buffering):
 docker compose exec mosquitto mosquitto_sub -t '$SYS/broker/connection/irn-vps/state' -C 1
 # Expected: 0 (bridge down)
 
@@ -151,70 +162,39 @@ docker compose exec mosquitto mosquitto_sub -t '$SYS/broker/connection/irn-vps/s
 mosquitto_sub -h localhost -p 1883 -u api -P devpass_api -t irn/gate/+ -C 5
 # Expected: E280TEST1, E280TEST2, ..., E280TEST5 in order
 
-# Buffer survives a broker restart:
+# Buffer survives a broker restart (messages persisted to disk):
 docker compose restart mosquitto
-# Messages already queued are retained on disk (persistence_location).
 ```
 
-### 9. Set reader + ESP32 IPs
+### 9. Set reader + ESP32
 
-- **UHF RFID reader**: set a static LAN IP (e.g. `192.168.1.50`) + note its TCP
-  port (commonly `6000` or `100`). Feed these into `.env` as `READER_HOST` /
-  `READER_PORT`. The reader connects to the office PC over the locoM2 L2 bridge
-  (same LAN subnet).
+- **UHF RFID reader**: static LAN IP (e.g. `192.168.1.50`) + TCP port (commonly
+  `6000` or `100`) → `.env` `READER_HOST`/`READER_PORT`. Set the reader to **text
+  output** mode. Connects to the office PC over the locoM2 L2 bridge (same subnet).
 
-- **ESP32 fuel station**: flash with build flags pointing `MQTT_HOST` to the
-  office PC LAN IP (`192.168.1.10`) + `MQTT_USER`/`MQTT_PASSWORD_F` to the
-  `station` user. See `infra/firmware/ble-station/README.md` §"Site config".
-  Reflash is hardware-gated.
+- **ESP32 fuel station**: flash with `MQTT_HOST` = office PC LAN IP (`192.168.1.10`)
+  + `MQTT_USER`/`MQTT_PASSWORD_F` = `station` user. See
+  `infra/firmware/ble-station/README.md` (in `indusia-ai-logistics`). Reflash is
+  hardware-gated.
 
 ### 10. Cleanup
 
-After verifying the test tag reaches the VPS, the repo + Claude Code can be
-removed from the office PC — the Docker containers keep running:
+After verifying the test tag reaches the VPS, the repo can be removed from the
+office PC — the Docker containers keep running:
 
 ```bash
-cd ../..
-rm -rf irn-edge
-# Containers persist: docker compose manages them via restart: unless-stopped
+cd ..
+rm -rf indusia-office-edge
+# Containers persist via restart: unless-stopped and survive reboots.
 ```
 
-> The containers are managed by Docker's restart policy. They survive reboots.
-> To manage them later: `docker compose -f /path/to/docker-compose.yml ...` —
-> but the compose file is inside the repo. Either keep the repo or copy
-> `docker-compose.yml` + `mosquitto/` + `certs/` elsewhere before deleting.
-
-## Blocked: reader-adapter frame parser (Phase C2)
-
-The UHF RFID reader emits raw EPC frames over TCP/IP using a vendor-specific
-binary protocol (commonly `0xA0`-framed). The reader-adapter currently:
-- ✅ Connects to the reader over TCP
-- ✅ Reconnects on disconnect (fixed 2s interval)
-- ✅ Publishes to `irn/gate/<GATE_ID>` QoS1 on the local broker
-- ⛔ **Cannot parse frames** — `parseFrame()` is not implemented
-
-**To unblock:** obtain the reader's protocol/SDK document from the seller (a
-spec sheet or PDF). The adapter needs:
-1. The frame delimiter/header byte(s)
-2. The EPC field offset + length
-3. The RSSI field offset (if present)
-4. The CRC/checksum algorithm (if any)
-
-Once the protocol is known, implement `parseFrame()` in
-`infra/office-edge/adapter/src/parse-frame.ts` with a unit test against a real
-sample frame. See `docs/plans/2026-07-11-mqtt-edge-buffering-bridge.md` Phase C2.
-
-Until then, the adapter logs raw byte counts from the reader but does not
-publish gate reads. Fuel station + heartbeat messages (ESP32) are unaffected —
-they publish directly to the local broker and bridge to the VPS.
+> To manage the containers later, keep a copy of `docker-compose.yml` +
+> `mosquitto/` + `certs/` somewhere, or just re-clone.
 
 ## Monitoring
 
 The bridge publishes its state to `$SYS/broker/connection/irn-vps/state`:
-- `1` = bridge connected to VPS
-- `0` = bridge down (buffering)
-
-To check bridge status:
+`1` = connected to VPS, `0` = down (buffering).
 
 ```bash
 docker compose exec mosquitto mosquitto_sub -t '$SYS/broker/connection/irn-vps/state' -C 1
@@ -223,23 +203,25 @@ docker compose exec mosquitto mosquitto_sub -t '$SYS/broker/connection/irn-vps/s
 If the bridge is down for an extended period, the disk queue grows (up to
 `max_queued_messages 100000`). Monitor disk space on the office PC.
 
-> Future: surface "bridge down / buffer growing" as an alert via the existing
-> station-mati alert plumbing (design open item #4, not built yet).
+> Future: surface "bridge down / buffer growing" as an alert via the backend's
+> station-mati alert plumbing (not built yet).
 
 ## Troubleshooting
 
 | Symptom | Check |
 |---|---|
-| Bridge not connecting | `docker compose logs mosquitto` — check TLS errors, wrong password, wrong VPS host |
+| Bridge not connecting | `docker compose logs mosquitto` — TLS errors, wrong password, wrong VPS host |
 | Messages not reaching VPS | Bridge state (`$SYS`), VPS firewall (8883 open to office IP?), VPS mosquitto logs |
-| Reader-adapter not publishing | Reader powered? `READER_HOST`/`PORT` correct? Check `docker compose logs reader-adapter` — if it says "parser pending Phase C2", that's expected (blocked) |
+| Reader-adapter not publishing | Reader powered + in **text** mode? `READER_HOST`/`PORT` correct? `docker compose logs reader-adapter` — raw lines arriving but nothing published ⇒ line format ≠ `parseLine()` assumption; tune `adapter/src/parse-frame.ts` + test |
 | Buffer not draining after reconnect | `cleansession false` in conf? `max_queued_messages` not exceeded? Disk space? |
-| ESP32 not reaching office broker | `MQTT_HOST` = office LAN IP? `MQTT_USER`/`PASSWORD` = station creds? Office broker `1883` accessible from LAN? |
+| ESP32 not reaching office broker | `MQTT_HOST` = office LAN IP? `MQTT_USER`/`PASSWORD` = station creds? Office broker `1883` reachable from LAN? |
 
 ## Architecture reference
 
-- Plan: `docs/plans/2026-07-11-mqtt-edge-buffering-bridge.md`
+References below live in the `indusia-ai-logistics` repo:
 - VPS TLS setup: `infra/mosquitto/README-tls.md`
 - Firmware config: `infra/firmware/ble-station/README.md`
-- Gate MQTT contract: `apps/api/src/gate/gate-mqtt.service.ts` (topic `irn/gate/+`, payload `{gate_id, epc, rssi?, read_at}`)
+- Gate MQTT contract: `apps/api/src/gate/gate-mqtt.service.ts`
 - Hardware checklist: `docs/plans/ind44-hardware-checklist.md`
+- Design + plan: `docs/plans/2026-07-12-office-edge-mqtt-repo-extraction.md`
+```
