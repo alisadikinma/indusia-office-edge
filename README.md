@@ -30,19 +30,44 @@ subscribes `irn/gate/+`, `irn/fuel/+`. It matches `epc` against the master-data
 
 ---
 
-## 1. Get these from the VPS/backend admin BEFORE you start
+## 1a. Software to install on the office PC (do this first)
 
-1. **`ca.crt`** — the VPS broker's CA certificate (pins the TLS bridge). Copy it into `certs/ca.crt`.
+The whole stack runs in Docker containers, so you only install **two** things:
+
+| OS | Install | Gives you |
+|---|---|---|
+| **Windows / macOS** | [Docker Desktop](https://www.docker.com/products/docker-desktop/) | Docker Engine + `docker compose` + GUI |
+| **Linux** | Docker Engine + `docker-compose-plugin` ([docs](https://docs.docker.com/engine/install/)) | Docker Engine + `docker compose` |
+| all | **Git** ([git-scm.com](https://git-scm.com/downloads)) — or just download the repo ZIP from GitHub | to fetch this repo |
+
+- On **Docker Desktop**, open Settings → General and enable **“Start Docker Desktop when you log in”** so the stack comes back up after a reboot/power-cut.
+- Verify the install:
+
+```bash
+docker --version          # e.g. Docker version 27.x
+docker compose version    # e.g. Docker Compose version v2.x
+git --version             # any recent version
+```
+
+Nothing else is needed on the PC — no Node.js, no mosquitto, no build tools. The
+RFID reader and ESP32 are separate devices on the LAN (no software on the PC).
+
+## 1b. What to request from your Indusia admin
+
+Three items — **ask the Indusia/VPS admin** (they produce them with the commands in
+the [Admin appendix](#admin-appendix--indusia-vps-side) at the bottom):
+
+1. **`ca.crt`** — the VPS broker's CA certificate (pins the TLS bridge). You save it as `certs/ca.crt`.
 2. **`bridge-office` password** — the MQTT user the office bridge logs in with.
-3. **VPS host** — `api-irn.indusia.ai` (the bridge connects to `api-irn.indusia.ai:8883`).
+3. **VPS host** — `api-irn.indusia.ai` (bridge connects to `api-irn.indusia.ai:8883`).
 
-> These already exist on the VPS: TLS 8883 listener, `bridge-office` user, and the
-> server cert (SAN = `api-irn.indusia.ai` + the VPS IP). You only need the three
-> items above.
+**How you should receive them:** `ca.crt` is not secret — a file attachment or a paste
+is fine. The **`bridge-office` password IS a secret** — the admin should send it via a
+password manager or an encrypted channel, **never plain email/WhatsApp/chat**.
 
-## Prerequisites on the office PC
+## Office-PC hardware / network prerequisites
 
-- Always-on PC, **static LAN IP** (e.g. `192.168.1.10`), Docker + Docker Compose.
+- Always-on PC, **static LAN IP** (e.g. `192.168.1.10`).
 - The RFID reader set to **plain-text output over its TCP socket** (§5).
 - ESP32 fuel station flashed to point at this PC's LAN IP (see the firmware repo).
 
@@ -106,13 +131,21 @@ sed -i 's|<BRIDGE_PASSWORD>|<the-bridge-office-password>|g' mosquitto/mosquitto.
 ### 2.6 Fill `.env` (reader-adapter settings)
 
 ```bash
-cp .env.example .env
-# READER_HOST=<reader static LAN IP, e.g. 192.168.1.50>
-# READER_PORT=<reader TCP port, e.g. 6000>
-# GATE_ID=gate-P
-# BROKER_USER=gate
-# BROKER_PASS=<gate-password from 2.2>
+cp .env.example .env      # then edit the values below
 ```
+
+Where each value comes from:
+
+| Variable | Where you get it |
+|---|---|
+| `READER_HOST` | The **static LAN IP you assign to the RFID reader** in its config utility (e.g. `192.168.1.50`). Give the reader a fixed IP on the same subnet as this PC. |
+| `READER_PORT` | The reader's **TCP data-output port**, from its manual/config screen (commonly `6000` or `100`). Same place where you enable text output (§5). |
+| `GATE_ID` | The gate label **your Indusia admin tells you to use** (e.g. `gate-P` for the main POS Satpam). It appears in the topic + `GateEvent`, so it must match the gate registry. |
+| `BROKER_USER` | `gate` (fixed — the user you created in §2.2). |
+| `BROKER_PASS` | The **`gate` password you chose yourself in §2.2** — reuse the exact same one. |
+
+> `READER_HOST`/`READER_PORT` describe the reader you're installing; `GATE_ID` comes
+> from the admin; `BROKER_USER`/`BROKER_PASS` are the local broker creds you just made.
 
 ### 2.7 Start
 
@@ -209,3 +242,40 @@ Watch disk space on the office PC.
 - Firmware: `infra/firmware/ble-station/README.md`
 - Gate contract + matching: `apps/api/src/gate/gate.service.ts`, `gate-mqtt.service.ts`
 - Design + plan: `docs/plans/2026-07-12-office-edge-mqtt-repo-extraction.md`
+
+---
+
+## Admin appendix — Indusia (VPS side)
+
+The VPS bridge endpoint is already provisioned (TLS 8883 listener, `bridge-office`
+user, server cert with SAN `api-irn.indusia.ai` + VPS IP). Use this to hand credentials
+to a technician, or to provision a new site.
+
+**1. Send the technician `ca.crt`** (not secret — file/paste is fine). On the VPS:
+
+```bash
+cat /home/claudesn/irn-src/infra/mosquitto/certs/ca.crt
+```
+
+The technician saves the output as `certs/ca.crt`.
+
+**2. The `bridge-office` password.** Set once when the user was created with
+`mosquitto_passwd`; only the hash is stored, so the plaintext is **not recoverable** —
+keep it in the Indusia password manager. To rotate:
+
+```bash
+cd /home/claudesn/irn-src/infra/mosquitto
+docker run --rm -v "$(pwd)":/mosquitto/config eclipse-mosquitto:2 \
+  mosquitto_passwd -b /mosquitto/config/passwd bridge-office '<new-strong-password>'
+# apply (explicit -p/-f — see note below):
+docker compose -p irn-prod -f ../deploy/docker-compose.prod.yml up -d mosquitto
+```
+
+Then update `remote_password` in every office site's `mosquitto/mosquitto.conf`.
+
+**3. VPS host:** `api-irn.indusia.ai` (resolves to the VPS; the cert SAN matches).
+
+> ⚠️ Operate the prod stack with **explicit** `-p irn-prod -f docker-compose.prod.yml`.
+> The VPS resolves a different default compose project name (`irn-cargo`) otherwise,
+> which spawns a rogue stack. Config files under `infra/mosquitto/` must be owned by
+> uid 1883 (`chown 1883:1883`, `chmod 0600`) or mosquitto 2.1 refuses to start.
