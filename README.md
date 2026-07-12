@@ -105,28 +105,29 @@ The two users are scoped by `mosquitto/acl`: `gate` may write only `irn/gate/#`,
 cp /path/to/ca.crt certs/ca.crt
 ```
 
-### 2.4 ⚠️ Fix config-file ownership — REQUIRED (mosquitto 2.1+)
+### 2.4 Config-file ownership — handled automatically (no action needed)
 
 **mosquitto 2.1 refuses to start if its config files are world-readable or not owned
-by the `mosquitto` user (uid 1883).** The tell-tale failure is a crash loop with
-`Error: Unable to open acl_file`. Fix it up-front:
+by the `mosquitto` user (uid 1883)** — the tell-tale failure is a crash loop with
+`Error: Unable to open acl_file` / `Unable to open pwfile`. On Windows/macOS this
+bites even harder because bind mounts always present files as root-owned and
+world-readable, and you can't `chown` them from the host.
 
-```bash
-sudo chown 1883:1883 mosquitto/passwd mosquitto/acl mosquitto/mosquitto.conf \
-                     certs/ca.crt certs/server.crt certs/server.key 2>/dev/null
-sudo chmod 0600 mosquitto/passwd mosquitto/acl
-sudo chmod 0644 mosquitto/mosquitto.conf certs/ca.crt 2>/dev/null
-# (certs/server.* only exist on the VPS side; ignore if absent here.)
-```
+**You no longer fix this by hand.** `docker-compose.yml` mounts the config files
+read-only as a *source* (`/mosquitto/config-src`), then copies them into the image's
+own `/mosquitto/config` with `mosquitto:mosquitto 0600` at container start. This is
+portable across Linux, Windows, and macOS — nothing to run here.
 
 ### 2.5 Point the bridge at the VPS
 
-Edit `mosquitto/mosquitto.conf` — replace the two placeholders:
+The VPS host is already set in `mosquitto/mosquitto.conf`
+(`address api-irn.indusia.ai:8883`). Only edit that line if your site bridges to a
+different host.
 
-```bash
-sed -i 's/<VPS_HOST>/api-irn.indusia.ai/g' mosquitto/mosquitto.conf
-sed -i 's|<BRIDGE_PASSWORD>|<the-bridge-office-password>|g' mosquitto/mosquitto.conf
-```
+**The bridge password is NOT stored in `mosquitto.conf`.** The config keeps the
+`remote_password <BRIDGE_PASSWORD>` placeholder (so no secret is committed to git);
+the real password is read from `.env` as `BRIDGE_PASSWORD` and injected into the
+config at container start. Just set it in `.env` in the next step.
 
 ### 2.6 Fill `.env` (reader-adapter settings)
 
@@ -138,6 +139,7 @@ Where each value comes from:
 
 | Variable | Where you get it |
 |---|---|
+| `BRIDGE_PASSWORD` | The **`bridge-office` password** from your Indusia admin (§1b). Injected into `mosquitto.conf` at container start — the config file itself keeps the placeholder. |
 | `READER_HOST` | The **static LAN IP you assign to the RFID reader** in its config utility (e.g. `192.168.1.50`). Give the reader a fixed IP on the same subnet as this PC. |
 | `READER_PORT` | The reader's **TCP data-output port**, from its manual/config screen (commonly `6000` or `100`). Same place where you enable text output (§5). |
 | `GATE_ID` | The gate label **your Indusia admin tells you to use** (e.g. `gate-P` for the main POS Satpam). It appears in the topic + `GateEvent`, so it must match the gate registry. |
@@ -227,8 +229,9 @@ Watch disk space on the office PC.
 
 | Symptom (log) | Cause | Fix |
 |---|---|---|
-| `Error: Unable to open acl_file` — mosquitto crash-loops | config files world-readable / not owned by uid 1883 (mosquitto 2.1+) | §2.4 chown 1883 + chmod 0600 |
-| `Error creating bridge: Name does not resolve` | `<VPS_HOST>` placeholder not filled | §2.5 sed the real host |
+| `Error: Unable to open acl_file` / `pwfile` — mosquitto crash-loops | the compose copy-and-chown step (§2.4) didn't run — e.g. you reverted `docker-compose.yml` to bind-mount straight onto `/mosquitto/config` | use the shipped `docker-compose.yml` (mounts to `/mosquitto/config-src` + copies at start) |
+| `set BRIDGE_PASSWORD in .env` — compose refuses to start mosquitto | `BRIDGE_PASSWORD` missing/empty in `.env` | add it to `.env` (§2.6), then `docker compose up -d` |
+| `Error creating bridge: Name does not resolve` | `address` in `mosquitto.conf` points at an unresolvable host | §2.5 — set the real VPS host |
 | `Client ... disconnected: not authorised` | wrong `BROKER_USER`/`BROKER_PASS`, or user not in passwd | check `.env` vs `mosquitto/passwd` |
 | Bridge won't connect / TLS error | wrong/old `ca.crt`, or host ≠ cert SAN, or firewall 8883 | verify with the `openssl s_client` in §3 |
 | Reader-adapter: raw bytes but nothing published | line format ≠ `parseLine` | tune `adapter/src/parse-frame.ts` + test |

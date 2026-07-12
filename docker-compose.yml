@@ -10,11 +10,32 @@ services:
     ports:
       - "1883:1883"
     volumes:
-      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
-      - ./mosquitto/passwd:/mosquitto/config/passwd:ro
-      - ./mosquitto/acl:/mosquitto/config/acl:ro
+      # Host config is mounted READ-ONLY as a *source*. On Windows/macOS bind mounts
+      # appear root-owned and world-readable, which mosquitto 2.1 rejects (it refuses
+      # to open a password/acl file it deems unsafe). The command below copies these
+      # into the image's own /mosquitto/config with mosquitto:mosquitto 0600 before
+      # starting — portable across Linux/Windows/macOS hosts (replaces README §2.4 chown).
+      - ./mosquitto/mosquitto.conf:/mosquitto/config-src/mosquitto.conf:ro
+      - ./mosquitto/passwd:/mosquitto/config-src/passwd:ro
+      - ./mosquitto/acl:/mosquitto/config-src/acl:ro
       - ./certs:/mosquitto/certs:ro
       - mosquitto-data:/mosquitto/data
+    environment:
+      # Secret injected at start so the git-tracked mosquitto.conf keeps the
+      # <BRIDGE_PASSWORD> placeholder and never stores the plaintext password.
+      BRIDGE_PASSWORD: ${BRIDGE_PASSWORD:?set BRIDGE_PASSWORD in .env}
+    command:
+      - /bin/sh
+      - -c
+      - |
+        cp /mosquitto/config-src/mosquitto.conf /mosquitto/config/mosquitto.conf
+        cp /mosquitto/config-src/passwd        /mosquitto/config/passwd
+        cp /mosquitto/config-src/acl           /mosquitto/config/acl
+        sed -i "s|<BRIDGE_PASSWORD>|$$BRIDGE_PASSWORD|" /mosquitto/config/mosquitto.conf
+        chmod 0644 /mosquitto/config/mosquitto.conf
+        chmod 0600 /mosquitto/config/passwd /mosquitto/config/acl
+        chown -R mosquitto:mosquitto /mosquitto/config
+        exec /usr/sbin/mosquitto -c /mosquitto/config/mosquitto.conf
     networks: [office-lan]
 
   reader-adapter:
