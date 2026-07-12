@@ -1,6 +1,6 @@
 import * as net from 'net';
 import * as mqtt from 'mqtt';
-import { toGatePayload, type ParsedRead } from './parse-frame.js';
+import { toGatePayload, parseLine, type ParsedRead } from './parse-frame.js';
 
 // ── config from env ──
 const READER_HOST = process.env.READER_HOST ?? '192.168.1.50';
@@ -13,6 +13,9 @@ const BROKER_PASS = process.env.BROKER_PASS ?? '';
 
 // ponytail: fixed 2s reconnect interval; upgrade to exponential backoff if the reader flaps.
 const RECONNECT_INTERVAL_MS = 2000;
+
+// Line buffer for the reader's plain-text TCP stream (one tag read per line).
+let lineBuf = '';
 
 const mqttClient = mqtt.connect(`mqtt://${BROKER_HOST}:${BROKER_PORT}`, {
   username: BROKER_USER,
@@ -27,10 +30,13 @@ function connectReader(): void {
   });
 
   socket.on('data', (data: Buffer) => {
-    // ⛔ BLOCKED — Phase C2: parseFrame() not implemented yet (no protocol doc).
-    // When parseFrame exists, each frame in `data` → toGatePayload → publish.
-    // Until then, log raw data length so the technician can capture a sample frame.
-    console.log(`[reader-adapter] received ${data.length} bytes from reader (parser pending Phase C2)`);
+    lineBuf += data.toString('utf8');
+    const parts = lineBuf.split('\n');
+    lineBuf = parts.pop() ?? '';
+    for (const line of parts) {
+      const r = parseLine(line);
+      if (r) publishRead(r);
+    }
   });
 
   socket.on('error', (err: Error) => {

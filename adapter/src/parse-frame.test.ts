@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { toGatePayload } from './parse-frame.js';
+import { toGatePayload, parseLine } from './parse-frame.js';
 
 describe('toGatePayload', () => {
   test('produces correct gate MQTT envelope', () => {
@@ -20,5 +20,30 @@ describe('toGatePayload', () => {
     assert.equal(result.epc, 'E2801105200065A1B2C3D4E5');
     assert.equal(result.rssi, undefined);
     assert.ok(result.read_at);
+  });
+});
+
+describe('parseLine', () => {
+  test('parses a bare EPC line', () => {
+    const result = parseLine('E2801105200065A1B2C3D4E5');
+    assert.deepEqual(result, { epc: 'E2801105200065A1B2C3D4E5' });
+  });
+
+  test('parses EPC,RSSI (comma-separated)', () => {
+    const result = parseLine('E2801105200065A1B2C3D4E5,-52');
+    assert.deepEqual(result, { epc: 'E2801105200065A1B2C3D4E5', rssi: -52 });
+  });
+
+  test('parses EPC RSSI (whitespace-separated)', () => {
+    const result = parseLine('E2801105200065A1B2C3D4E5 -52');
+    assert.deepEqual(result, { epc: 'E2801105200065A1B2C3D4E5', rssi: -52 });
+  });
+
+  test('returns null for a line with no EPC-shaped token', () => {
+    assert.equal(parseLine('GPIO status ok'), null);
+  });
+
+  test('returns null for an empty line', () => {
+    assert.equal(parseLine(''), null);
   });
 });
