@@ -2,7 +2,8 @@ FROM node:22-slim
 WORKDIR /app
 
 COPY package.json package-lock.json* ./
-RUN npm ci --omit=dev || npm install --omit=dev
+# install ALL deps — typescript/@types/node are devDependencies needed by `tsc` below
+RUN npm ci || npm install
 
 COPY tsconfig.json ./
 COPY src ./src
