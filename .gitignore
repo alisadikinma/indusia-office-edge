@@ -1,0 +1,10 @@
+# secrets — never commit
+.env
+mosquitto/passwd
+certs/*.crt
+certs/*.key
+
+# build artefak
+adapter/dist/
+adapter/node_modules/
+node_modules/

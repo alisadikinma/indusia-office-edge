@@ -1,0 +1,17 @@
+# Mosquitto password file for the office-edge broker — how it's generated
+#
+# The real `passwd` file is gitignored. Generate it for the office LAN users:
+#
+#   docker run --rm -v "$(pwd):/mosquitto/config" eclipse-mosquitto:2 \
+#     mosquitto_passwd -b -c /mosquitto/config/passwd gate devpass_gate
+#   docker run --rm -v "$(pwd):/mosquitto/config" eclipse-mosquitto:2 \
+#     mosquitto_passwd -b /mosquitto/config/passwd station devpass_station
+#
+# (Run both from infra/office-edge/mosquitto/.)
+#
+# Office-edge users (publishers on the local LAN):
+#   gate    — the reader-adapter container (RFID gate reads)
+#   station — ESP32 BLE fuel-station relays
+#
+# The bridge user is set on the VPS broker, not here.
+# NEVER reuse these dev passwords in production — rotate via the command above.
