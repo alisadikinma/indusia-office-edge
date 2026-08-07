@@ -260,14 +260,22 @@ The `station` user may publish under **`irn/fuel/#`** and **`irn/station/#`** on
 (scoped by `mosquitto/acl`). Anything it publishes under `irn/#` is forwarded to the VPS
 by the bridge, disk-buffered when the WAN is down.
 
-- **Fuel reading** → topic `irn/fuel/<sensor_id>`, QoS 1, JSON body. Example (fields are
-  illustrative — the canonical schema lives in the firmware + backend `FuelReading`):
+- **Fuel reading** → topic `irn/fuel/<sensor_id>`, QoS 1, JSON body. These are the
+  **actual** fields the backend requires — not an illustration. Anything missing
+  `station_id` or `sig` is dropped (see the warning at the end of this section):
 
   ```json
-  {"sensor_id":"GLTV7B-01","level_pct":42.5,"liters":120.3,"voltage":3.71,"read_at":"2026-07-12T04:30:00.000Z"}
+  {"sensor_id":"AABBCCDDEEFF","raw_level":29222,"recorded_at":"2026-07-12T04:30:00Z","source":"yard_station","station_id":"yard-1","sig":"867bf662b6bdbac4"}
   ```
 
-- **Heartbeat / status** (optional) → `irn/station/<sensor_id>/status`.
+  `raw_level` is the **raw** 16-bit sensor value, never litres or a percentage —
+  the backend applies each sensor's own calibration (`scale_k × raw + scale_b`).
+  Converting on the device produces numbers that get calibrated a second time.
+
+- **Heartbeat / status** → `irn/station/<station_id>/status`, every ~30 s. Treat this
+  as **required, not optional**: if the backend hears nothing for `STATION_SILENCE_S`
+  (default 300 s) it raises a critical *"BLE station mati"* alert to the owner. A
+  station that never sends a heartbeat looks permanently dead.
 
 Use **QoS 1** so a read survives a flaky Wi-Fi moment (the broker ACKs with PUBACK once
 it has taken ownership; it then store-and-forwards to the VPS).
@@ -359,17 +367,20 @@ docker compose logs -f --tail=50        # watch for reconnects, Ctrl-C when clea
 `--build` is required: the adapter is built from source (`build: ./adapter`), so
 without it Docker keeps running the old image and the pull appears to do nothing.
 
-**One exception — `mosquitto/mosquitto.conf` IS tracked**, and it holds your two
-filled-in placeholders (`<VPS_HOST>`, `<BRIDGE_PASSWORD>`). If an update changes
-that file, git will stop with a conflict rather than clobber it:
+`mosquitto/mosquitto.conf` **is** tracked, but it holds no secret of yours — the
+bridge password stays a `<BRIDGE_PASSWORD>` placeholder and is injected from `.env`
+at container start (§2.5), so an update overwrites nothing you own. The one case
+that needs care is a site that edited the `address` line to bridge somewhere other
+than `api-irn.indusia.ai`:
 
 ```bash
-git stash                                        # park your filled-in config
+git stash                                    # park your edited address line
 git pull
-git stash pop                                    # reapply; resolve if it conflicts
-# then re-verify both placeholders are still real values, not <VPS_HOST>:
-grep -E 'address|remote_password' mosquitto/mosquitto.conf
+git stash pop                                # reapply
+grep address mosquitto/mosquitto.conf        # confirm it is still YOUR host
 ```
+
+Skip this if you never touched that line — which is the normal case.
 
 **Verify after every update** — the bridge is up and data still flows:
 
