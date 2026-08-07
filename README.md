@@ -16,17 +16,50 @@ disk and drain **in order** when the link returns — no data lost.
 
 ---
 
-## 0. Data contract (fixed — do not change)
+## 0. What this stack does — and does NOT do
+
+**It moves messages. It never touches a database.**
+
+There is no database connection anywhere in this repo: `docker-compose.yml` runs
+exactly two containers (mosquitto + reader-adapter), the adapter's only dependency
+is `mqtt`, and no `DATABASE_URL` exists in `.env.example`. Writing to the database
+is done **solely** by the backend API on the VPS (`indusia-ai-logistics`).
+
+```
+device  ──►  THIS STACK  ──►  VPS broker  ──►  backend API  ──►  database
+             relay + disk                      validates &
+             buffer only                       writes rows
+```
+
+So when a technician asks "why isn't the reading in the system?", the answer is
+**never** "office-edge failed to update the database" — office-edge never had that
+job. Either the message did not reach the VPS (this repo's problem, §7) or the
+backend rejected it after it arrived (the backend's logs, §7.1).
+
+> Indonesian walkthrough of the full chain, with flow diagrams and the per-side
+> algorithms: `docs/hardware/esp32-mqtt-ke-database.md` in the
+> `indusia-ai-logistics` repo. Hand that to a field technician first.
+
+## 0.1 Data contract (fixed — do not change)
 
 | Source | Topic | Payload | Notes |
 |---|---|---|---|
-| RFID gate | `irn/gate/<gate_id>` | `{gate_id, epc, epc_hex, rssi?, read_at}` | **`epc` is DECIMAL** (see §5) |
-| Fuel (ESP32) | `irn/fuel/<sensor_id>` | fuel reading JSON | ESP32 publishes directly |
+| RFID gate | `irn/gate/<gate_id>` | `{gate_id, epc, epc_hex, rssi?, read_at}` | **`epc` is DECIMAL** (see §4) |
+| Fuel (ESP32) | `irn/fuel/<sensor_id>` | `{sensor_id, raw_level, recorded_at, source, station_id, sig}` | ESP32 publishes directly. **`station_id` + `sig` are mandatory** — see §4.1 |
+| Station liveness | `irn/station/<station_id>/status` | any JSON | ESP32 heartbeat ~30 s; backend reads only the topic |
 | Bridge | `irn/# out 1` | — | forwards everything under `irn/#` to VPS, QoS1 |
 
-Backend consumer (`indusia-ai-logistics`): `apps/api/src/gate/gate-mqtt.service.ts`
-subscribes `irn/gate/+`, `irn/fuel/+`. It matches `epc` against the master-data
-`rfid_tag` column — which is **decimal**, hence the reader's hex is converted (§5).
+Backend consumers (`indusia-ai-logistics`) — **three separate services**, not one.
+Look in the right one when reading logs:
+
+| Topic | Consumer service | Log prefix |
+|---|---|---|
+| `irn/gate/+` | `apps/api/src/gate/gate-mqtt.service.ts` | `[gate-mqtt]` |
+| `irn/fuel/+` | `apps/api/src/fuel/fuel-mqtt.service.ts` | `[fuel-mqtt]` |
+| `irn/station/+/status` | `apps/api/src/fuel/station-heartbeat.service.ts` | `[station]` |
+
+The gate consumer matches `epc` against the master-data `rfid_tag` column — which
+is **decimal**, hence the reader's hex is converted (§4).
 
 ---
 
@@ -68,7 +101,7 @@ password manager or an encrypted channel, **never plain email/WhatsApp/chat**.
 ## Office-PC hardware / network prerequisites
 
 - Always-on PC, **static LAN IP** (e.g. `192.168.1.10`).
-- The RFID reader set to **plain-text output over its TCP socket** (§5).
+- The RFID reader set to **plain-text output over its TCP socket** (§4).
 - ESP32 fuel station flashed to point at this PC's LAN IP (see the firmware repo).
 
 ---
@@ -141,7 +174,7 @@ Where each value comes from:
 |---|---|
 | `BRIDGE_PASSWORD` | The **`bridge-office` password** from your Indusia admin (§1b). Injected into `mosquitto.conf` at container start — the config file itself keeps the placeholder. |
 | `READER_HOST` | The **static LAN IP you assign to the RFID reader** in its config utility (e.g. `192.168.1.50`). Give the reader a fixed IP on the same subnet as this PC. |
-| `READER_PORT` | The reader's **TCP data-output port**, from its manual/config screen (commonly `6000` or `100`). Same place where you enable text output (§5). |
+| `READER_PORT` | The reader's **TCP data-output port**, from its manual/config screen (commonly `6000` or `100`). Same place where you enable text output (§4). |
 | `GATE_ID` | The gate label **your Indusia admin tells you to use** (e.g. `gate-P` for the main POS Satpam). It appears in the topic + `GateEvent`, so it must match the gate registry. |
 | `BROKER_USER` | `gate` (fixed — the user you created in §2.2). |
 | `BROKER_PASS` | The **`gate` password you chose yourself in §2.2** — reuse the exact same one. |
@@ -204,7 +237,7 @@ If reads don't appear, check `docker compose logs reader-adapter` — raw lines 
 but nothing published means the line format ≠ `parseLine`'s assumption; tune it + its
 test.
 
-## ESP32 fuel station
+## 4.1 ESP32 fuel station
 
 The ESP32 reads the GLTV7B over BLE and talks to this PC's **local** mosquitto broker
 over the LAN. It is an ordinary MQTT client (no TLS on the LAN hop — TLS is only the
@@ -274,6 +307,22 @@ Keep the read scope tight (`irn/station/<id>/cmd`), never a broad `irn/#`, so on
 station can't read another's traffic. Restart after editing the ACL:
 `docker compose restart mosquitto`.
 
+> ⚠️ **`STATION_HMAC_KEY` is not optional.** Every fuel reading must carry a
+> `station_id` and a `sig` (HMAC-SHA256, first 8 bytes as hex) signed with a key
+> that matches the backend's `.env` **exactly**. Broker credentials only prove
+> *who connected*; the signature proves *the numbers are genuine* — without it a
+> leaked broker password would be enough to fake fuel levels and hide theft.
+>
+> Flashing with only `MQTT_HOST` + broker credentials produces the worst failure
+> mode in this system: the ESP32 connects, publishes, logs no error, and **every
+> reading is silently dropped by the backend**. Get the key from the Indusia admin
+> and sign with `station_auth_sign()` from the firmware repo — never reimplement
+> the signer, one byte of format drift rejects everything.
+>
+> Confirm on the VPS side that readings actually land (`fuel_reading`,
+> `source = yard_station`) before leaving the site. The gate path has no signing
+> requirement; the fuel path does.
+
 ---
 
 ## 5. Monitoring
@@ -289,7 +338,61 @@ Watch disk space on the office PC.
 
 ---
 
-## 6. Troubleshooting (real failure modes)
+## 6. Updating the stack (routine, safe)
+
+Installing is one-time (§2). **Updating** is what you do afterwards whenever Indusia
+ships a fix — most often to the reader-adapter's line parser. It is a different
+procedure and it does **not** touch your secrets.
+
+Your `.env`, `mosquitto/passwd`, and `certs/*` are all gitignored, so `git pull`
+can never overwrite them. The buffered message queue lives in the `mosquitto-data`
+Docker volume and survives container restarts — **an update loses no readings**.
+
+```bash
+cd indusia-office-edge
+git pull                                # fetch the new code
+docker compose up -d --build            # rebuild adapter + restart what changed
+docker compose ps                       # both services must show Up
+docker compose logs -f --tail=50        # watch for reconnects, Ctrl-C when clean
+```
+
+`--build` is required: the adapter is built from source (`build: ./adapter`), so
+without it Docker keeps running the old image and the pull appears to do nothing.
+
+**One exception — `mosquitto/mosquitto.conf` IS tracked**, and it holds your two
+filled-in placeholders (`<VPS_HOST>`, `<BRIDGE_PASSWORD>`). If an update changes
+that file, git will stop with a conflict rather than clobber it:
+
+```bash
+git stash                                        # park your filled-in config
+git pull
+git stash pop                                    # reapply; resolve if it conflicts
+# then re-verify both placeholders are still real values, not <VPS_HOST>:
+grep -E 'address|remote_password' mosquitto/mosquitto.conf
+```
+
+**Verify after every update** — the bridge is up and data still flows:
+
+```bash
+docker compose exec mosquitto mosquitto_sub -t '$SYS/broker/connection/irn-vps/state' -C 1
+# expect: 1
+```
+
+Then confirm one real read reaches the VPS (§3). "Containers are Up" is not proof.
+
+**Rolling back** if an update misbehaves:
+
+```bash
+git log --oneline -5          # find the previous commit
+git checkout <previous-sha>
+docker compose up -d --build
+```
+
+Report the problem to Indusia with `docker compose logs --tail=100` attached.
+
+---
+
+## 7. Troubleshooting (real failure modes)
 
 | Symptom (log) | Cause | Fix |
 |---|---|---|
@@ -300,6 +403,30 @@ Watch disk space on the office PC.
 | Bridge won't connect / TLS error | wrong/old `ca.crt`, or host ≠ cert SAN, or firewall 8883 | verify with the `openssl s_client` in §3 |
 | Reader-adapter: raw bytes but nothing published | line format ≠ `parseLine` | tune `adapter/src/parse-frame.ts` + test |
 | Bridge down but reads not lost | expected — buffering | drains in order on reconnect |
+| `git pull` done but behaviour unchanged | rebuilt image never made — old container still running | re-run with `docker compose up -d --build` (§6) |
+| **Message visible on the VPS but no database row** | **not an office-edge fault** — the backend rejected it after arrival | read the backend log, §7.1 |
+
+### 7.1 Reached the VPS but never became a row
+
+This is the case that wastes the most time on site, because everything on the office
+side looks healthy — and it is. The message crossed the bridge; the backend then
+refused it. **Only the backend log says why.** Ask the VPS admin for lines matching
+the prefix from the §0.1 table:
+
+| Backend log contains | Meaning | Who fixes it |
+|---|---|---|
+| `unsigned payload … reading rejected` | fuel reading has no `station_id`/`sig` | technician — firmware not signing (§4.1) |
+| `invalid signature … reading rejected` | `STATION_HMAC_KEY` mismatch | technician — key ≠ backend `.env` |
+| `stale/future recorded_at … reading rejected` | device clock wrong | technician — ESP32 NTP failed |
+| `malformed payload` | JSON truncated/corrupt | technician — firmware buffer too small |
+| `unknown sensor_id … reading skipped` | sensor never paired | **admin** — pair it in the web app |
+| `sensor … is inactive — reading skipped` | sensor paired but disabled | **admin** — re-enable it |
+| `[gate-mqtt] malformed payload` | gate JSON missing `epc`/`read_at` | technician — check adapter output |
+| gate read accepted but no match | `epc` decimal ≠ master-data `rfid_tag` | technician — tune `hexToDecimal` (§4) |
+
+`rejected` = the message is at fault (technician). `skipped` = the message is fine
+but the device is not registered (admin). Different people, different fix — do not
+treat them as the same failure.
 
 ---
 
