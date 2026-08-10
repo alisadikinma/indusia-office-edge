@@ -241,7 +241,7 @@ test.
 
 The ESP32 reads the GLTV7B over BLE and talks to this PC's **local** mosquitto broker
 over the LAN. It is an ordinary MQTT client (no TLS on the LAN hop — TLS is only the
-office→VPS bridge). See `infra/firmware/ble-station/` in the `indusia-ai-logistics` repo.
+office→VPS bridge). See `ble-station/README.md` in this repo.
 
 ### Connection settings (flash these)
 
@@ -444,7 +444,6 @@ treat them as the same failure.
 ## Architecture reference (in `indusia-ai-logistics`)
 
 - VPS TLS setup: `infra/mosquitto/README-tls.md`
-- Firmware: `infra/firmware/ble-station/README.md`
 - Gate contract + matching: `apps/api/src/gate/gate.service.ts`, `gate-mqtt.service.ts`
 - Design + plan: `docs/plans/2026-07-12-office-edge-mqtt-repo-extraction.md`
 
