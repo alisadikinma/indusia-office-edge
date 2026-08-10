@@ -14,6 +14,20 @@ disk and drain **in order** when the link returns — no data lost.
 - RFID gate: reader → adapter → office broker → **TLS 8883 bridge** → VPS → `GateEvent`
 - GLTV7B fuel: ESP32 → office broker → **same bridge** → VPS → `FuelReading`
 
+## What's in this repo
+
+Two edge devices, one broker:
+
+| Path | What it is | Runs where |
+|---|---|---|
+| `adapter/` | Node.js bridge: RFID reader's TCP-text stream → MQTT `irn/gate/<id>` | **Docker, on the office PC** (`docker compose up`) |
+| `ble-station/` | ESP32 firmware (C++/PlatformIO): reads GLTV7B over BLE → MQTT `irn/fuel/<sensor_id>` | **Flashed onto each ESP32**, not the PC — see `ble-station/README.md` |
+| `mosquitto/` | Local broker config (listener, ACL, VPS bridge) both devices publish to | **Docker, on the office PC** |
+| `certs/` | VPS CA cert, pins the TLS bridge | On the office PC (gitignored, provisioned per §1b) |
+
+Install steps below (§1-2) cover the **office PC** side (`adapter/` + `mosquitto/`).
+Flashing an ESP32 fuel station is a separate procedure in `ble-station/README.md`.
+
 ---
 
 ## 0. What this stack does — and does NOT do

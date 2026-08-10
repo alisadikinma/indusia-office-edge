@@ -2,7 +2,9 @@
 
 Passive GLTV7B fuel-beacon relay (FSD §9.5): parked trucks keep reporting fuel
 even when the driver's phone is off. Decode logic is a byte-identical port of
-`spikes/gltv7b/gltv7b_decode.py` (spike VERDICT: PASS on real hardware).
+`spikes/gltv7b/gltv7b_decode.py` (spike VERDICT: PASS on real hardware) — that
+spike lives in the `indusia-ai-logistics` repo, the backend that consumes these
+readings (`apps/api/src/fuel/fuel-mqtt.service.ts`).
 
 ## Layout
 
@@ -55,8 +57,8 @@ never be accepted.
 
 Devices publish to the **office-PC mosquitto** (LAN, 192.168.1.10:1883), NOT
 directly to the VPS. The office broker bridges to the VPS over TLS 8883 with
-QoS1 store-and-forward (office broker config lives in the separate
-`indusia-office-edge` repo). This means:
+QoS1 store-and-forward (broker config: `../mosquitto/`, in this same repo).
+This means:
 
 - `MQTT_HOST` is always the office LAN IP, never the VPS public IP
 - `MQTT_USER`/`MQTT_PASSWORD_F` are the office-broker credentials (`station` user)
@@ -77,4 +79,5 @@ ring buffer on ESP32 if locoM2 drop rate justifies it).
 The station publishes `sensor_id` = the sensor's BLE MAC (uppercase, no
 colons). Each truck's `fuel_sensor.sensor_id` must be set to that MAC at
 onboarding or the reading is ignored by ingest. Physical flash + range test =
-hardware-gated → `docs/plans/ind44-hardware-checklist.md`.
+hardware-gated → `docs/plans/ind44-hardware-checklist.md` in the
+`indusia-ai-logistics` repo.
