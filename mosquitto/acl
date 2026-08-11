@@ -8,3 +8,10 @@ topic write irn/gate/#
 user station
 topic write irn/fuel/#
 topic write irn/station/#
+
+# LOCAL-SIM ONLY (not for real office site — real backend subscribes on the
+# VPS-side broker in indusia-ai-logistics/infra/mosquitto, not here). Added so
+# a local `docker compose up` can stand in as the dev broker per
+# apps/api/.env's MQTT_URL=mqtt://localhost:1883 comment.
+user api
+topic readwrite irn/#
