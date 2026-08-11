@@ -3,6 +3,10 @@
 mosquitto/passwd
 certs/*.crt
 certs/*.key
+# Kredensial sketch Arduino yard-station (SSID/password WiFi, user/password
+# MQTT, STATION_HMAC_KEY produksi). Repo ini PUBLIC. Templatnya,
+# secrets.example.h, sengaja TIDAK diabaikan — itu yang di-commit.
+ble-station/firmware-esp32/secrets.h
 
 # build artefak
 adapter/dist/
